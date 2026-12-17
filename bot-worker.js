@@ -24,12 +24,14 @@ export default {
     };
 
     if (url.pathname === "/health") {
+      const adminCommands = await ensureAdminCommands(tg, env);
       return Response.json({
         ok: true,
         has_token: !!env.BOT_TOKEN,
         gemini: !!env.GEMINI_API_KEY,
         cloudflare_ai: !!env.AI,
         db: !!env.DB,
+        admin_commands: adminCommands,
         ready_questions: Object.fromEntries(Object.entries(DISEASES).map(([id,d]) => [id,d.qa.length])),
       });
     }
@@ -40,6 +42,7 @@ export default {
       try {
         const update = await request.json();
         ctx.waitUntil(handleUpdate(update, env, ctx, tg));
+        ctx.waitUntil(ensureAdminCommands(tg, env));
       } catch (e) {
         console.error("update processing failed");
       }
@@ -942,6 +945,31 @@ async function getDb(env) {
   return env.DB;
 }
 
+const ADMIN_COMMANDS = COMMANDS.concat([
+  { command: "admins", description: "إدارة الأدمنز" },
+  { command: "ratings", description: "تقييمات البوت" },
+]);
+let adminCmdsReady = false;
+let adminCmdsResult = null;
+async function ensureAdminCommands(tg, env) {
+  if (adminCmdsReady) return adminCmdsResult;
+  adminCmdsReady = true;
+  const ids = primaryAdminIds(env).slice();
+  try {
+    const added = await addedAdminIds(env);
+    for (const id of added) if (!ids.includes(id)) ids.push(id);
+  } catch (e) { /* no db yet */ }
+  let ok = 0, failed = 0;
+  for (const id of ids) {
+    try {
+      const r = await tg("setMyCommands", { commands: ADMIN_COMMANDS, scope: { type: "chat", chat_id: Number(id) } });
+      if (r && r.ok) ok++; else failed++;
+    } catch (e) { failed++; }
+  }
+  adminCmdsResult = { ok: ok, failed: failed };
+  return adminCmdsResult;
+}
+
 function primaryAdminIds(env) {
   return String(env.ADMIN_USER_IDS || "").split(/[\s,]+/).filter(Boolean);
 }
@@ -1170,6 +1198,7 @@ async function tryPendingAdminAdd(tg, env, chatId, userId, text) {
   }
   await d.prepare("INSERT OR IGNORE INTO admins(user_id, added_by, added_at) VALUES(?,?,?)").bind(id, String(userId), nowIso()).run();
   adminCache.at = 0;
+  try { await tg("setMyCommands", { commands: ADMIN_COMMANDS, scope: { type: "chat", chat_id: Number(id) } }); } catch (e) { /* admin has not started the bot yet */ }
   await tg("sendMessage", { chat_id: chatId, text: "اتضاف " + id + " أدمن. صلاحياته: يشوف التقييمات بس." });
   return true;
 }
