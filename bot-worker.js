@@ -8,6 +8,7 @@ const COMMANDS = [
   {command:"about", description:"معلومات عن البوت"},
   {command:"privacy", description:"تنبيه الخصوصية واستخدام الذكاء الاصطناعي"},
   {command:"myid", description:"اعرض آيديك في تليجرام"},
+  {command:"rate", description:"قيّم البوت"},
 ];
 
 export default {
@@ -851,7 +852,7 @@ async function handleUpdate(update, env, ctx, tg) {
     return;
   }
   if (command === "help") {
-    await tg("sendMessage", {chat_id:chatId,text:"اكتب /menu عشان تختار قسم. كل قسم فيه أسئلة جاهزة، كلها ظاهرة في القائمة اللي تحت مربع الكتابة. اختار سؤال عشان تشوف إجابته، والقائمة هتفضل موجودة. لو أخفيتها افتحها من زر لوحة المفاتيح. اضغط قائمة الأقسام للرجوع أو اكتب سؤال عن الحمل والولادة للذكاء الاصطناعي.\n\n/start بداية جديدة\n/menu الأقسام\n/about عن البوت\n/privacy الخصوصية\n/myid آيديك في تليجرام" + DISCLAIMER});
+    await tg("sendMessage", {chat_id:chatId,text:"اكتب /menu عشان تختار قسم. كل قسم فيه أسئلة جاهزة، كلها ظاهرة في القائمة اللي تحت مربع الكتابة. اختار سؤال عشان تشوف إجابته، والقائمة هتفضل موجودة. لو أخفيتها افتحها من زر لوحة المفاتيح. اضغط قائمة الأقسام للرجوع أو اكتب سؤال عن الحمل والولادة للذكاء الاصطناعي.\n\n/start بداية جديدة\n/menu الأقسام\n/about عن البوت\n/privacy الخصوصية\n/myid آيديك في تليجرام\n/rate قيّم البوت" + DISCLAIMER});
     return;
   }
   if (command === "about") {
@@ -860,6 +861,10 @@ async function handleUpdate(update, env, ctx, tg) {
   }
   if (command === "privacy") {
     await tg("sendMessage", {chat_id:chatId,text:"الأسئلة الحرة بتتبعت لمزود خارجي: Google Gemini، ولو مش متاح Cloudflare Workers AI. الخدمات المجانية ممكن تراجع البيانات لتحسين الخدمة. ما تكتبش اسمك أو رقمك أو تقارير وتحاليل أو أي بيانات صحية شخصية بتحدد هويتك. البوت مش وسيلة تواصل مع طبيب، ومش للطوارئ. الأسئلة الجاهزة ما بتحتاجش AI."});
+    return;
+  }
+  if (command === "rate" || command === "rate_bot") {
+    await tg("sendMessage", { chat_id: chatId, text: RATING_Q1, reply_markup: scaleKeyboard(1, []) });
     return;
   }
   if (command === "myid") {
