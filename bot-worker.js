@@ -1,11 +1,11 @@
-// Health Education Telegram Bot - TEST version (pregnancy & childbirth Q&A trial content)
+// Health Education Telegram Bot - Pregnancy & childbirth Q&A bot
 // Cloudflare Workers - HTTP webhook bot
 
 const COMMANDS = [
   {command:"start", description:"ابدأ البوت واعرف طريقة استخدامه"},
   {command:"menu", description:"اعرض أقسام الحمل والولادة"},
   {command:"help", description:"مساعدة وطريقة استخدام الأسئلة"},
-  {command:"about", description:"معلومات عن النسخة التجريبية"},
+  {command:"about", description:"معلومات عن البوت"},
   {command:"privacy", description:"تنبيه الخصوصية واستخدام الذكاء الاصطناعي"},
 ];
 
@@ -29,6 +29,7 @@ export default {
         has_token: !!env.BOT_TOKEN,
         gemini: !!env.GEMINI_API_KEY,
         cloudflare_ai: !!env.AI,
+        db: !!env.DB,
         ready_questions: Object.fromEntries(Object.entries(DISEASES).map(([id,d]) => [id,d.qa.length])),
       });
     }
@@ -38,7 +39,7 @@ export default {
       if (Number(request.headers.get("content-length") || 0) > 65536) return new Response("Too large", {status:413});
       try {
         const update = await request.json();
-        ctx.waitUntil(handleUpdate(update, env, tg));
+        ctx.waitUntil(handleUpdate(update, env, ctx, tg));
       } catch (e) {
         console.error("update processing failed");
       }
@@ -716,9 +717,10 @@ async function showDisease(tg, chatId, id) {
   await tg("sendMessage", {chat_id:chatId,text:`اخترت قسم ${DISEASES[id].name}. عندك ${DISEASES[id].qa.length} سؤال جاهز في القائمة اللي تحت. اختار سؤال أو اكتب سؤالك عن الحمل والولادة والذكاء الاصطناعي هيجاوبك.`,reply_markup:questionsKeyboard(id)});
 }
 
-async function showAnswer(tg, chatId, id, item) {
+async function showAnswer(tg, env, ctx, chatId, id, item, name) {
   selectedDisease.set(chatId,id);
   await tg("sendMessage", {chat_id:chatId,text:`${item.a}${DISCLAIMER}`,reply_markup:questionsKeyboard(id)});
+  await noteUsage(env, ctx, tg, chatId, name || null);
 }
 
 const AR_STOP = new Set(["في","من","علي","الي","عن","او","لا","ما","هل","ايه","بعد","قبل","عند","مع","كل","انا","هو","هي","ده","دي","اللي","ليه","ازاي","كام","بكام","ممكن","لازم","خلال","اثناء","غير","بين","حتي","اذا","كان","يكون","مش","يا","اي","منها","منه","فيها","فيه","عليها","عليه","لها","له","دون","عشان","لو","لما","نحو","اول","اخر","اكثر","اقل","جدا","كمان","بس","طب","بتاع","بتكون","بتبقي","بيحصل","بتحصل","عايز","عايزة"]);
@@ -735,7 +737,7 @@ function contentWords(t) {
 }
 
 // Free-text questions are answered only by retrieval from the supplied project file (138 Q&A).
-// No generative AI is used in this trial version.
+// No generative AI is used in this version.
 function findBestMatch(question) {
   const words = new Set(contentWords(question));
   if (!words.size) return null;
@@ -805,13 +807,16 @@ async function aiAnswer(question, diseaseId, env, refItem) {
   return "معلش، حصلت مشكلة مؤقتة في خدمة الذكاء الاصطناعي. جرب تاني بعد شوية.";
 }
 
-async function handleUpdate(update, env, tg) {
+async function handleUpdate(update, env, ctx, tg) {
   const cb = update.callback_query;
   if (cb) {
     const chatId = cb.message && cb.message.chat && cb.message.chat.id;
     const data = cb.data || "";
     await tg("answerCallbackQuery", { callback_query_id: cb.id });
     if (chatId == null) return;
+    const cbUserId = String((cb.from && cb.from.id) || chatId);
+    if (data.startsWith("rt:")) { await handleRatingCallback(tg, env, chatId, cbUserId, data, cb); return; }
+    if (data.startsWith("ad:")) { await handleAdminCallback(tg, env, chatId, cbUserId, data, cb); return; }
 
     if (data === "home") {
       selectedDisease.delete(chatId);
@@ -822,7 +827,7 @@ async function handleUpdate(update, env, tg) {
     } else if (data.startsWith("q:")) {
       const [,id,index] = data.split(":");
       const item = Object.hasOwn(DISEASES,id) ? DISEASES[id].qa[Number(index)] : null;
-      if (item) await showAnswer(tg,chatId,id,item);
+      if (item) await showAnswer(tg, env, ctx, chatId, id, item, displayName(cb.from));
     }
     return;
   }
@@ -845,11 +850,19 @@ async function handleUpdate(update, env, tg) {
     return;
   }
   if (command === "about") {
-    await tg("sendMessage", {chat_id:chatId,text:"بوت توعية صحية تجريبي لمشروع تخرج. فيه ١٣ قسم عن الحمل والولادة، إجمالي ١٣٨ سؤال وجواب من ملف المشروع، ولو كتبت أي سؤال عن الحمل والولادة الذكاء الاصطناعي هيجاوبك، وبعتمد على معلومات الملف لما تكون مرتبطة." + DISCLAIMER});
+    await tg("sendMessage", {chat_id:chatId,text:"بوت توعية صحية لمشروع تخرج. فيه ١٣ قسم عن الحمل والولادة، إجمالي ١٣٨ سؤال وجواب من ملف المشروع، ولو كتبت أي سؤال عن الحمل والولادة الذكاء الاصطناعي هيجاوبك، وبعتمد على معلومات الملف لما تكون مرتبطة." + DISCLAIMER});
     return;
   }
   if (command === "privacy") {
     await tg("sendMessage", {chat_id:chatId,text:"الأسئلة الحرة بتتبعت لمزود خارجي: Google Gemini، ولو مش متاح Cloudflare Workers AI. الخدمات المجانية ممكن تراجع البيانات لتحسين الخدمة. ما تكتبش اسمك أو رقمك أو تقارير وتحاليل أو أي بيانات صحية شخصية بتحدد هويتك. البوت مش وسيلة تواصل مع طبيب، ومش للطوارئ. الأسئلة الجاهزة ما بتحتاجش AI."});
+    return;
+  }
+  if (command === "admins") {
+    await cmdAdmins(tg, env, chatId, String((msg.from && msg.from.id) || chatId));
+    return;
+  }
+  if (command === "ratings") {
+    await cmdRatings(tg, env, chatId, String((msg.from && msg.from.id) || chatId));
     return;
   }
   if (command === "start") {
@@ -857,7 +870,7 @@ async function handleUpdate(update, env, tg) {
     await tg("sendMessage", {
       chat_id: chatId,
       text:
-        "أهلاً بيك في بوت التثقيف الصحي عن الحمل والولادة (نسخة تجريبية)\n\n" +
+        "أهلاً بيك في بوت التثقيف الصحي عن الحمل والولادة\n\n" +
         "لخصوصيتك، ما تكتبش بيانات شخصية. تفاصيل أكتر: /privacy.\n\n" +
         "اختار القسم اللي عايز تتعلم عنه من القائمة، وهتلاقي أسئلة جاهزة بإجاباتها. " +
         "وتقدر كمان تكتب أي سؤال عن الحمل والولادة بحرية والذكاء الاصطناعي هيجاوبك.",
@@ -865,6 +878,8 @@ async function handleUpdate(update, env, tg) {
     });
     return;
   }
+
+  if (await tryPendingAdminAdd(tg, env, chatId, String((msg.from && msg.from.id) || chatId), text)) return;
 
   if (text === "قائمة الأقسام") {
     selectedDisease.delete(chatId);
@@ -878,7 +893,7 @@ async function handleUpdate(update, env, tg) {
     }
     const item=disease.qa.find(item=>item.q===text);
     if (item) {
-      await showAnswer(tg,chatId,id,item);
+      await showAnswer(tg, env, ctx, chatId, id, item, displayName(msg.from));
       return;
     }
   }
@@ -893,10 +908,314 @@ async function handleUpdate(update, env, tg) {
   const thinking = await tg("sendMessage", {chat_id:chatId, text:"ثانية واحدة، بجهزلك الإجابة..."});
   const answer = await aiAnswer(text, selectedDisease.get(chatId), env, match ? match.item : null);
   await tg("sendMessage", {chat_id:chatId, text: answer + DISCLAIMER, reply_markup: match ? questionsKeyboard(match.id) : diseasesKeyboard()});
+  await noteUsage(env, ctx, tg, chatId, displayName(msg.from));
   const thinkingId = thinking && thinking.result && thinking.result.message_id;
   if (thinkingId) {
     try {
       await tg("deleteMessage", {chat_id:chatId, message_id:thinkingId});
     } catch (e) { /* ignore */ }
   }
+}
+
+// ===================== Ratings + admins (D1) =====================
+
+const RATING_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_ADDED_ADMINS = 20;
+const ADMIN_CACHE_MS = 60 * 1000;
+let schemaReady = false;
+const adminCache = { ids: new Set(), at: 0 };
+
+function nowIso() { return new Date().toISOString(); }
+
+async function getDb(env) {
+  if (!env.DB) return null;
+  if (!schemaReady) {
+    await env.DB.batch([
+      env.DB.prepare("CREATE TABLE IF NOT EXISTS ratings (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, name TEXT, q1 INTEGER NOT NULL, q2 INTEGER NOT NULL, q3 INTEGER NOT NULL, created_at TEXT NOT NULL)"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS ratings_user_idx ON ratings(user_id, id)"),
+      env.DB.prepare("CREATE TABLE IF NOT EXISTS user_stats (user_id TEXT PRIMARY KEY, answers INTEGER NOT NULL DEFAULT 0, last_prompt_at TEXT, name TEXT)"),
+      env.DB.prepare("CREATE TABLE IF NOT EXISTS admins (user_id TEXT PRIMARY KEY, added_by TEXT, added_at TEXT)"),
+      env.DB.prepare("CREATE TABLE IF NOT EXISTS pending (user_id TEXT PRIMARY KEY, kind TEXT, created_at TEXT)"),
+    ]);
+    schemaReady = true;
+  }
+  return env.DB;
+}
+
+function primaryAdminIds(env) {
+  return String(env.ADMIN_USER_IDS || "").split(/[\s,]+/).filter(Boolean);
+}
+function isPrimaryAdmin(env, userId) {
+  return primaryAdminIds(env).includes(String(userId));
+}
+async function addedAdminIds(env) {
+  const d = await getDb(env);
+  if (!d) return new Set();
+  if (Date.now() - adminCache.at < ADMIN_CACHE_MS) return adminCache.ids;
+  try {
+    const res = await d.prepare("SELECT user_id FROM admins").all();
+    adminCache.ids = new Set((res.results || []).map((r) => String(r.user_id)));
+    adminCache.at = Date.now();
+  } catch (e) { console.error("admin cache read failed"); }
+  return adminCache.ids;
+}
+async function isAnyAdmin(env, userId) {
+  if (isPrimaryAdmin(env, userId)) return true;
+  const added = await addedAdminIds(env);
+  return added.has(String(userId));
+}
+function displayName(from) {
+  if (!from) return null;
+  const name = [from.first_name, from.last_name].filter(Boolean).join(" ").trim();
+  if (name) return name;
+  return from.username ? "@" + from.username : null;
+}
+
+const RATING_INTRO = "⭐ عندك ٣ أسئلة صغيرة عن البوت، ورأيك بيساعدنا نطوّره. تحب تقيّم؟";
+const RATING_Q1 = "١) مدى استفادتك من البوت؟\n(١ = مش استفدت خالص، ٥ = استفدت جدًا)";
+const RATING_Q2 = "٢) تقييمك العام للبوت كام نجمة؟";
+const RATING_Q3 = "٣) المحتوى واضح وسهل تفهمه؟\n(١ = مش واضح، ٥ = واضح جدًا)";
+const RATING_THANKS = "شكرًا على تقييمك ⭐ رأيك اتسجل.";
+const RATING_LATER = "تمام، مش هسألك تاني الأسبوع الجاي.";
+
+function scaleKeyboard(step, values) {
+  const pre = values.length ? values.join(":") + ":" : "";
+  const labels = step === 2 ? ["⭐", "⭐⭐", "⭐⭐⭐", "⭐⭐⭐⭐", "⭐⭐⭐⭐⭐"] : ["١", "٢", "٣", "٤", "٥"];
+  return { inline_keyboard: [labels.map((label, i) => ({ text: label, callback_data: "rt:" + step + ":" + pre + (i + 1) }))] };
+}
+
+async function sendRatingInvite(tg, chatId) {
+  await tg("sendMessage", {
+    chat_id: chatId,
+    text: RATING_INTRO,
+    reply_markup: { inline_keyboard: [[{ text: "قيّم البوت ⭐", callback_data: "rt:s" }, { text: "مش دلوقتي", callback_data: "rt:l" }]] },
+  });
+}
+
+function shouldPrompt(lastPromptAt) {
+  if (!lastPromptAt) return true;
+  const t = Date.parse(lastPromptAt);
+  if (!Number.isFinite(t)) return true;
+  return Date.now() - t >= RATING_EVERY_MS;
+}
+
+async function noteUsage(env, ctx, tg, userId, name) {
+  const d = await getDb(env);
+  if (!d) return;
+  const job = (async () => {
+    await d.prepare("INSERT INTO user_stats(user_id, answers, name) VALUES(?,1,?) ON CONFLICT(user_id) DO UPDATE SET answers = answers + 1, name = excluded.name")
+      .bind(String(userId), name || null).run();
+    const row = await d.prepare("SELECT answers, last_prompt_at FROM user_stats WHERE user_id = ?").bind(String(userId)).first();
+    if (!row || Number(row.answers) < 3) return;
+    if (!shouldPrompt(row.last_prompt_at)) return;
+    await d.prepare("UPDATE user_stats SET last_prompt_at = ? WHERE user_id = ?").bind(nowIso(), String(userId)).run();
+    await sendRatingInvite(tg, userId);
+  })().catch(() => console.error("rating prompt failed"));
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(job); else await job;
+}
+
+async function handleRatingCallback(tg, env, chatId, userId, data, cb) {
+  const parts = data.split(":");
+  const step = parts[1] || "";
+  const msgId = cb && cb.message && cb.message.message_id;
+  const name = displayName(cb && cb.from);
+  if (step === "s") {
+    await tg("sendMessage", { chat_id: chatId, text: RATING_Q1, reply_markup: scaleKeyboard(1, []) });
+    return;
+  }
+  if (step === "l") {
+    const d = await getDb(env);
+    if (d) await d.prepare("UPDATE user_stats SET last_prompt_at = ? WHERE user_id = ?").bind(nowIso(), String(userId)).run();
+    if (msgId) await tg("editMessageText", { chat_id: chatId, message_id: msgId, text: RATING_LATER });
+    return;
+  }
+  const n = Number(step);
+  if (n !== 1 && n !== 2 && n !== 3) return;
+  const values = parts.slice(2).map(Number);
+  const bad = values.length !== n || values.some((v) => !Number.isInteger(v) || v < 1 || v > 5);
+  if (bad) {
+    if (msgId) await tg("editMessageText", { chat_id: chatId, message_id: msgId, text: "حصلت مشكلة في التقييم، جرب تاني بعدين." });
+    return;
+  }
+  if (n === 1) {
+    await tg("sendMessage", { chat_id: chatId, text: RATING_Q2, reply_markup: scaleKeyboard(2, values) });
+    return;
+  }
+  if (n === 2) {
+    await tg("sendMessage", { chat_id: chatId, text: RATING_Q3, reply_markup: scaleKeyboard(3, values) });
+    return;
+  }
+  const d = await getDb(env);
+  if (!d) {
+    if (msgId) await tg("editMessageText", { chat_id: chatId, message_id: msgId, text: "معلش، التقييم مش متاح دلوقتي." });
+    return;
+  }
+  try {
+    await d.prepare("INSERT INTO ratings(user_id, name, q1, q2, q3, created_at) VALUES(?,?,?,?,?,?)")
+      .bind(String(userId), name || null, values[0], values[1], values[2], nowIso()).run();
+    await d.prepare("UPDATE user_stats SET last_prompt_at = ? WHERE user_id = ?").bind(nowIso(), String(userId)).run();
+    if (msgId) await tg("editMessageText", { chat_id: chatId, message_id: msgId, text: RATING_THANKS });
+  } catch (e) {
+    console.error("rating save failed");
+    if (msgId) await tg("editMessageText", { chat_id: chatId, message_id: msgId, text: "معلش، حصلت مشكلة وانا بسجل التقييم." });
+  }
+}
+
+function adminKeyboard(isPrimary) {
+  const rows = [];
+  if (isPrimary) rows.push([{ text: "➕ إضافة أدمن", callback_data: "ad:add" }, { text: "➖ إزالة أدمن", callback_data: "ad:del" }]);
+  rows.push([{ text: "⭐ التقييمات", callback_data: "ad:rate" }]);
+  return { inline_keyboard: rows };
+}
+
+async function cmdAdmins(tg, env, chatId, userId) {
+  const primary = isPrimaryAdmin(env, userId);
+  const added = await addedAdminIds(env);
+  if (!primary && !added.has(String(userId))) {
+    await tg("sendMessage", { chat_id: chatId, text: "الأمر ده للأدمنز بس." });
+    return;
+  }
+  const prim = primaryAdminIds(env);
+  const addedList = [...added];
+  const lines = ["👤 الأدمنز الرئيسيين:"];
+  lines.push(...(prim.length ? prim.map((id) => "• " + id) : ["• (مفيش)"]));
+  lines.push("", "➕ أدمنز مضافين:");
+  lines.push(...(addedList.length ? addedList.map((id) => "• " + id) : ["• (مفيش)"]));
+  if (!primary) lines.push("", "صلاحيتك: تشوف التقييمات بس.");
+  await tg("sendMessage", { chat_id: chatId, text: lines.join("\n"), reply_markup: adminKeyboard(primary) });
+}
+
+async function handleAdminCallback(tg, env, chatId, userId, data, cb) {
+  const primary = isPrimaryAdmin(env, userId);
+  const msgId = cb && cb.message && cb.message.message_id;
+  const parts = data.split(":");
+  const action = parts[1] || "";
+  if (action === "rate") {
+    await cmdRatings(tg, env, chatId, userId);
+    return;
+  }
+  if (!primary) {
+    await tg("sendMessage", { chat_id: chatId, text: "الإضافة والإزالة للأدمنز الرئيسيين بس." });
+    return;
+  }
+  const d = await getDb(env);
+  if (!d) {
+    await tg("sendMessage", { chat_id: chatId, text: "التخزين مش متاح دلوقتي." });
+    return;
+  }
+  if (action === "add") {
+    await d.prepare("INSERT INTO pending(user_id, kind, created_at) VALUES(?,'admin_add',?) ON CONFLICT(user_id) DO UPDATE SET kind = 'admin_add', created_at = excluded.created_at")
+      .bind(String(userId), nowIso()).run();
+    await tg("sendMessage", { chat_id: chatId, text: "ابعت الآيدي الرقمي للشخص اللي عايز تضيفه أدمن (أرقام بس)." });
+    return;
+  }
+  if (action === "del") {
+    const added = [...(await addedAdminIds(env))];
+    if (!added.length) {
+      await tg("sendMessage", { chat_id: chatId, text: "مفيش أدمنز مضافين تشيلهم." });
+      return;
+    }
+    const rows = added.map((id) => [{ text: "❌ " + id, callback_data: "ad:rm:" + id }]);
+    await tg("sendMessage", { chat_id: chatId, text: "اختار الأدمن اللي عايز تشيله:", reply_markup: { inline_keyboard: rows } });
+    return;
+  }
+  if (action === "rm") {
+    const target = parts[2] || "";
+    await tg("sendMessage", {
+      chat_id: chatId,
+      text: "متأكد إنك عايز تشيل " + target + "؟",
+      reply_markup: { inline_keyboard: [[{ text: "أيوه، شيله", callback_data: "ad:rmy:" + target }, { text: "إلغاء", callback_data: "ad:cancel" }]] },
+    });
+    return;
+  }
+  if (action === "rmy") {
+    const target = parts[2] || "";
+    await d.prepare("DELETE FROM admins WHERE user_id = ?").bind(target).run();
+    adminCache.at = 0;
+    await tg("sendMessage", { chat_id: chatId, text: "اتشال " + target + " من الأدمنز." });
+    return;
+  }
+  if (action === "cancel") {
+    if (msgId) await tg("editMessageText", { chat_id: chatId, message_id: msgId, text: "اتلغى." });
+    return;
+  }
+}
+
+async function tryPendingAdminAdd(tg, env, chatId, userId, text) {
+  if (!isPrimaryAdmin(env, userId)) return false;
+  const d = await getDb(env);
+  if (!d) return false;
+  const row = await d.prepare("SELECT kind, created_at FROM pending WHERE user_id = ?").bind(String(userId)).first();
+  if (!row || row.kind !== "admin_add") return false;
+  const age = Date.now() - Date.parse(row.created_at || 0);
+  if (!Number.isFinite(age) || age > 10 * 60 * 1000) {
+    await d.prepare("DELETE FROM pending WHERE user_id = ?").bind(String(userId)).run();
+    return false;
+  }
+  const id = text.trim();
+  if (!/^\d{5,15}$/.test(id)) return false;
+  await d.prepare("DELETE FROM pending WHERE user_id = ?").bind(String(userId)).run();
+  if (isPrimaryAdmin(env, id)) {
+    await tg("sendMessage", { chat_id: chatId, text: id + " أدمن رئيسي أصلاً." });
+    return true;
+  }
+  const added = [...(await addedAdminIds(env))];
+  if (added.includes(id)) {
+    await tg("sendMessage", { chat_id: chatId, text: id + " مضاف أدمن بالفعل." });
+    return true;
+  }
+  if (added.length >= MAX_ADDED_ADMINS) {
+    await tg("sendMessage", { chat_id: chatId, text: "وصلنا للحد الأقصى (" + MAX_ADDED_ADMINS + " أدمن مضاف)." });
+    return true;
+  }
+  await d.prepare("INSERT OR IGNORE INTO admins(user_id, added_by, added_at) VALUES(?,?,?)").bind(id, String(userId), nowIso()).run();
+  adminCache.at = 0;
+  await tg("sendMessage", { chat_id: chatId, text: "اتضاف " + id + " أدمن. صلاحياته: يشوف التقييمات بس." });
+  return true;
+}
+
+function fmtScore(v) {
+  if (v === null || v === undefined || !Number.isFinite(Number(v))) return "—";
+  return (Math.round(Number(v) * 10) / 10).toFixed(1);
+}
+
+async function cmdRatings(tg, env, chatId, userId) {
+  if (!(await isAnyAdmin(env, userId))) {
+    await tg("sendMessage", { chat_id: chatId, text: "الأمر ده للأدمنز بس." });
+    return;
+  }
+  const d = await getDb(env);
+  if (!d) {
+    await tg("sendMessage", { chat_id: chatId, text: "التخزين مش متاح دلوقتي." });
+    return;
+  }
+  const agg = await d.prepare(
+    "WITH latest AS (SELECT * FROM ratings r WHERE r.id = (SELECT r2.id FROM ratings r2 WHERE r2.user_id = r.user_id ORDER BY r2.id DESC LIMIT 1)) " +
+    "SELECT COUNT(*) AS raters, AVG(q1) AS a1, AVG(q2) AS a2, AVG(q3) AS a3, AVG((q1 + q2 + q3) / 3.0) AS overall FROM latest"
+  ).first();
+  const raters = Number((agg && agg.raters) || 0);
+  if (!raters) {
+    await tg("sendMessage", { chat_id: chatId, text: "📊 تقييمات البوت\n\nمفيش تقييمات لحد دلوقتي." });
+    return;
+  }
+  const last = await d.prepare("SELECT name, user_id, q1, q2, q3, created_at FROM ratings ORDER BY id DESC LIMIT 10").all();
+  const lines = [
+    "📊 تقييمات البوت",
+    "",
+    "عدد المقيّمين: " + raters,
+    "مدى الاستفادة: " + fmtScore(agg.a1) + " / 5",
+    "التقييم العام: " + fmtScore(agg.a2) + " / 5",
+    "وضوح المحتوى: " + fmtScore(agg.a3) + " / 5",
+    "المتوسط العام: " + fmtScore(agg.overall) + " / 5",
+    "",
+    "آخر ١٠ تقييمات:",
+  ];
+  const rows = (last && last.results) || [];
+  if (!rows.length) lines.push("• (مفيش)");
+  for (const r of rows) {
+    const who = r.name ? String(r.name) : String(r.user_id);
+    const day = String(r.created_at || "").slice(0, 10);
+    lines.push("• " + day + " — " + who + ": " + r.q1 + " / " + r.q2 + " / " + r.q3);
+  }
+  await tg("sendMessage", { chat_id: chatId, text: lines.join("\n") });
 }
